@@ -2197,40 +2197,46 @@ export class CippService {
       tenantFilter,
       Endpoint: "reports/getMailboxUsageDetail(period='D7')",
     });
-    const rows = Array.isArray(res?.Results) ? (res.Results as unknown[]) : [];
-    const first = rows[0] as { value?: unknown } | undefined;
-    const csv = typeof first?.value === 'string' ? first.value : '';
-    if (!csv) {
+    // One entry per tenant: { value: "<CSV>", Tenant } (allTenants returns many).
+    const reports = (Array.isArray(res?.Results) ? (res.Results as unknown[]) : []).filter(
+      (r): r is { value: string; Tenant?: unknown } =>
+        typeof (r as { value?: unknown })?.value === 'string' && (r as { value: string }).value !== ''
+    );
+    if (reports.length === 0) {
       throw new McpError(
         ErrorCode.InternalError,
-        'Mailbox usage report came back empty or in an unexpected shape (expected CSV text in Results[0].value).'
+        'Mailbox usage report came back empty or in an unexpected shape (expected CSV text in Results[].value).'
       );
     }
-    const parsed = parseCsv(csv);
-    const header = parsed[0] ?? [];
-    const col = (name: string) => header.indexOf(name);
     const num = (v: string | undefined) => (v === undefined || v === '' ? null : Number(v));
     const gb = (b: number | null) => (b === null || Number.isNaN(b) ? null : Math.round((b / 1073741824) * 100) / 100);
 
-    let out = parsed.slice(1).filter((r) => r.length > 1).map((r) => {
-      const used = num(r[col('Storage Used (Byte)')]);
-      const sr = num(r[col('Prohibit Send/Receive Quota (Byte)')]);
-      return {
-        userPrincipalName: r[col('User Principal Name')],
-        displayName: r[col('Display Name')],
-        recipientType: r[col('Recipient Type')],
-        isDeleted: r[col('Is Deleted')] === 'True',
-        lastActivityDate: r[col('Last Activity Date')] || null,
-        itemCount: num(r[col('Item Count')]),
-        storageUsedGB: gb(used),
-        issueWarningQuotaGB: gb(num(r[col('Issue Warning Quota (Byte)')])),
-        prohibitSendQuotaGB: gb(num(r[col('Prohibit Send Quota (Byte)')])),
-        prohibitSendReceiveQuotaGB: gb(sr),
-        percentOfReceiveQuota:
-          used !== null && sr ? Math.round((used / sr) * 1000) / 10 : null,
-        hasArchive: r[col('Has Archive')] === 'True',
-        reportRefreshDate: r[col('Report Refresh Date')] || null,
-      };
+    let out = reports.flatMap((report) => {
+      const parsed = parseCsv(report.value);
+      const header = parsed[0] ?? [];
+      const col = (name: string) => header.indexOf(name);
+      const tenant = typeof report.Tenant === 'string' ? report.Tenant : tenantFilter;
+      return parsed.slice(1).filter((r) => r.length > 1).map((r) => {
+        const used = num(r[col('Storage Used (Byte)')]);
+        const sr = num(r[col('Prohibit Send/Receive Quota (Byte)')]);
+        return {
+          tenant,
+          userPrincipalName: r[col('User Principal Name')],
+          displayName: r[col('Display Name')],
+          recipientType: r[col('Recipient Type')],
+          isDeleted: r[col('Is Deleted')] === 'True',
+          lastActivityDate: r[col('Last Activity Date')] || null,
+          itemCount: num(r[col('Item Count')]),
+          storageUsedGB: gb(used),
+          issueWarningQuotaGB: gb(num(r[col('Issue Warning Quota (Byte)')])),
+          prohibitSendQuotaGB: gb(num(r[col('Prohibit Send Quota (Byte)')])),
+          prohibitSendReceiveQuotaGB: gb(sr),
+          percentOfReceiveQuota:
+            used !== null && sr ? Math.round((used / sr) * 1000) / 10 : null,
+          hasArchive: r[col('Has Archive')] === 'True',
+          reportRefreshDate: r[col('Report Refresh Date')] || null,
+        };
+      });
     });
 
     const p = params ?? {};
@@ -3763,10 +3769,12 @@ export function summarizeSignIns(payload: unknown): Record<string, unknown> {
   };
   const errorOf = (r: Record<string, unknown>) =>
     (r.status as { errorCode?: unknown } | undefined)?.errorCode ?? r.errorCode;
+  // Sort by parsed time, not by string: ISO strings with different fractional
+  // precision (…:00Z vs …:00.500Z) do not sort chronologically as text.
   const times = rows
     .map((r) => String(r.createdDateTime ?? ''))
-    .filter(Boolean)
-    .sort();
+    .filter((t) => t !== '' && !Number.isNaN(Date.parse(t)))
+    .sort((a, b) => Date.parse(a) - Date.parse(b));
   return {
     total: rows.length,
     failures: rows.filter((r) => {

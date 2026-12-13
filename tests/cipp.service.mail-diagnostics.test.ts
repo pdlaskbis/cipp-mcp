@@ -98,6 +98,16 @@ describe('mail diagnostics', () => {
       expect(near.map((m) => m.userPrincipalName)).toEqual(['bob@contoso.com']);
     });
 
+    it('keeps every tenant report for allTenants and tags each row with its tenant', async () => {
+      const other = csv.replace(/contoso\.com/g, 'fabrikam.com');
+      mockFetch({ Results: [{ value: csv, Tenant: 'contoso.com' }, { value: other, Tenant: 'fabrikam.com' }] });
+      const out = await svc.listMailboxUsage('allTenants', { upn: 'alice@fabrikam.com' });
+      expect(out.length).toBe(1);
+      expect(out[0].tenant).toBe('fabrikam.com');
+      mockFetch({ Results: [{ value: csv, Tenant: 'contoso.com' }, { value: other, Tenant: 'fabrikam.com' }] });
+      expect((await svc.listMailboxUsage('allTenants')).length).toBe(4);
+    });
+
     it('throws on an unexpected shape instead of returning an empty list', async () => {
       mockFetch({ Results: [] });
       await expect(svc.listMailboxUsage('contoso.com')).rejects.toThrow(/unexpected shape/);
@@ -120,6 +130,15 @@ describe('mail diagnostics', () => {
       expect((s.byApp as { value: string; count: number }[])[0]).toEqual({ value: 'OfficeHome', count: 2 });
       expect((s.byHourUtc as { value: string; count: number }[])[0]).toEqual({ value: '2026-12-12T17', count: 2 });
       expect((s.byDevice as { value: string }[]).map((d) => d.value)).toContain('(none)');
+    });
+
+    it('orders first/last seen by time even when fractional-second precision differs', () => {
+      const s = summarizeSignIns([
+        { createdDateTime: '2026-12-12T17:20:00.500Z' },
+        { createdDateTime: '2026-12-12T17:20:00Z' },
+      ]);
+      expect(s.firstSeen).toBe('2026-12-12T17:20:00Z');
+      expect(s.lastSeen).toBe('2026-12-12T17:20:00.500Z');
     });
 
     it('accepts a { Results } envelope', () => {
