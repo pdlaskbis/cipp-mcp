@@ -16,6 +16,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   onboarding must run afterwards to assign our groups.
 
 ### Added
+- `cipp_message_trace_detail` tool (read-only) — the delivery events behind a
+  Pending / Failed / Quarantined trace row (Get-MessageTraceDetailV2 via
+  `ListMessageTrace` with `ID`, `recipient`, `traceDetail: true`), so the defer
+  or failure reason can be read without the CIPP web UI. Payload proven live on
+  Shilston T20261212.0010 (2026-12-12), where it showed `432 4.3.2 STOREDRV.Deliver
+  mailbox busy` and `MdbOffline`: a Microsoft-side hold, not the user.
+- `cipp_list_mailbox_usage` tool (read-only) — mailbox size, item count and
+  quotas from the M365 usage report (`ListGraphRequest`,
+  `reports/getMailboxUsageDetail(period='D7')`, CSV parsed in the connector),
+  with percent of the send/receive quota, `upn` and `nearLimitPercent` filters.
+  Replaces the hand check in the Exchange admin center when ruling out a full
+  mailbox (`ListMailboxStatistics` does not exist on our CIPP: 404).
+- `cipp_list_signin_logs` gains `summarize: true` — counts instead of raw rows
+  (totals, failures, top apps, resources, IPs, devices, error codes, users and
+  UTC hours). One user's non-interactive sign-ins over 37 hours came back as
+  1.6 MB of raw rows; the summary answers "is something hammering this account?"
+  in a few hundred bytes.
 - `cipp_raw_request` tool (READ-ONLY escape hatch) — calls any CIPP read
   Azure Function (`GET`/`POST {CIPP}/api/<functionName>`) that has no dedicated
   tool yet, returning the response verbatim. Safe by construction: only

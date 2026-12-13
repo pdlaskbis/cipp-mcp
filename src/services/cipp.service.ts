@@ -2154,6 +2154,104 @@ export class CippService {
   }
 
   /**
+   * Delivery events for one traced message to one recipient — the reason behind
+   * a Pending / Failed / Quarantined status. Calls `ListMessageTrace` in its
+   * detail mode (Get-MessageTraceDetailV2).
+   *
+   * CONTRACT (proven live 2026-12-12/13 against our CIPP via cipp_raw_request,
+   * Shilston T20261212.0010): POST body `{ tenantFilter, ID, recipient,
+   * traceDetail: true }`. Returns an array of `{ Date, Event, Action, Detail }`
+   * (Receive, Submit, Journal, Defer, Deliver, Fail ...); Defer rows carry the
+   * full reason, e.g. `432 4.3.2 STOREDRV.Deliver; the recipient's mailbox is busy`.
+   */
+  async messageTraceDetail<T = unknown>(
+    tenantFilter: string,
+    messageTraceId: string,
+    recipient: string
+  ): Promise<T> {
+    return this.request<T>('POST', 'ListMessageTrace', undefined, {
+      tenantFilter,
+      ID: messageTraceId,
+      recipient,
+      traceDetail: true,
+    });
+  }
+
+  /**
+   * Mailbox size and quotas from the Microsoft 365 usage report, via CIPP's
+   * `ListGraphRequest` (Endpoint `reports/getMailboxUsageDetail(period='D7')`).
+   *
+   * CONTRACT (proven live 2026-12-13, Shilston): CIPP returns
+   * `{ Results: [{ value: "<CSV text>" }] }` — the Graph report is CSV, not JSON.
+   * Header columns used here: User Principal Name, Display Name, Is Deleted,
+   * Last Activity Date, Item Count, Storage Used (Byte), Issue Warning Quota (Byte),
+   * Prohibit Send Quota (Byte), Prohibit Send/Receive Quota (Byte), Has Archive,
+   * Recipient Type, Report Refresh Date. Parsed into objects with GB figures and
+   * percent of the send/receive quota.
+   */
+  async listMailboxUsage(
+    tenantFilter: string,
+    params?: { upn?: string; nearLimitPercent?: number }
+  ): Promise<Record<string, unknown>[]> {
+    const res = await this.request<{ Results?: unknown }>('GET', 'ListGraphRequest', {
+      tenantFilter,
+      Endpoint: "reports/getMailboxUsageDetail(period='D7')",
+    });
+    // One entry per tenant: { value: "<CSV>", Tenant } (allTenants returns many).
+    const reports = (Array.isArray(res?.Results) ? (res.Results as unknown[]) : []).filter(
+      (r): r is { value: string; Tenant?: unknown } =>
+        typeof (r as { value?: unknown })?.value === 'string' && (r as { value: string }).value !== ''
+    );
+    if (reports.length === 0) {
+      throw new McpError(
+        ErrorCode.InternalError,
+        'Mailbox usage report came back empty or in an unexpected shape (expected CSV text in Results[].value).'
+      );
+    }
+    const num = (v: string | undefined) => (v === undefined || v === '' ? null : Number(v));
+    const gb = (b: number | null) => (b === null || Number.isNaN(b) ? null : Math.round((b / 1073741824) * 100) / 100);
+
+    let out = reports.flatMap((report) => {
+      const parsed = parseCsv(report.value);
+      const header = parsed[0] ?? [];
+      const col = (name: string) => header.indexOf(name);
+      const tenant = typeof report.Tenant === 'string' ? report.Tenant : tenantFilter;
+      return parsed.slice(1).filter((r) => r.length > 1).map((r) => {
+        const used = num(r[col('Storage Used (Byte)')]);
+        const sr = num(r[col('Prohibit Send/Receive Quota (Byte)')]);
+        return {
+          tenant,
+          userPrincipalName: r[col('User Principal Name')],
+          displayName: r[col('Display Name')],
+          recipientType: r[col('Recipient Type')],
+          isDeleted: r[col('Is Deleted')] === 'True',
+          lastActivityDate: r[col('Last Activity Date')] || null,
+          itemCount: num(r[col('Item Count')]),
+          storageUsedGB: gb(used),
+          issueWarningQuotaGB: gb(num(r[col('Issue Warning Quota (Byte)')])),
+          prohibitSendQuotaGB: gb(num(r[col('Prohibit Send Quota (Byte)')])),
+          prohibitSendReceiveQuotaGB: gb(sr),
+          percentOfReceiveQuota:
+            used !== null && sr ? Math.round((used / sr) * 1000) / 10 : null,
+          hasArchive: r[col('Has Archive')] === 'True',
+          reportRefreshDate: r[col('Report Refresh Date')] || null,
+        };
+      });
+    });
+
+    const p = params ?? {};
+    if (p.upn) {
+      const want = p.upn.toLowerCase();
+      out = out.filter((m) => String(m.userPrincipalName ?? '').toLowerCase() === want);
+    }
+    if (p.nearLimitPercent !== undefined) {
+      const min = p.nearLimitPercent;
+      out = out.filter((m) => m.percentOfReceiveQuota !== null && m.percentOfReceiveQuota >= min);
+    }
+    return out.sort((a, b) => (b.percentOfReceiveQuota ?? 0) - (a.percentOfReceiveQuota ?? 0));
+  }
+
+  /**
    * Configure an out-of-office auto-reply for a mailbox.
    * Calls the `ExecSetOoO` Azure Function.
    *
@@ -2635,6 +2733,7 @@ export class CippService {
       failedLogonsOnly?: boolean;
       failureThreshold?: number;
       filter?: string;
+      summarize?: boolean;
     }
   ): Promise<T> {
     const p = params ?? {};
@@ -2643,7 +2742,8 @@ export class CippService {
     if (p.failedLogonsOnly !== undefined) query.failedLogonsOnly = p.failedLogonsOnly;
     if (p.failureThreshold !== undefined) query.FailureThreshold = p.failureThreshold;
     if (p.filter !== undefined) query.Filter = p.filter;
-    return this.request<T>('GET', 'ListSignIns', query);
+    const rows = await this.request<T>('GET', 'ListSignIns', query);
+    return (p.summarize ? (summarizeSignIns(rows) as unknown as T) : rows);
   }
 
   /**
@@ -3602,4 +3702,93 @@ export class CippService {
     }
     return match.id;
   }
+}
+
+
+/**
+ * Minimal RFC-4180 CSV parser (quoted fields, doubled quotes, CRLF). The Graph
+ * usage reports are plain CSV; no dependency needed for that.
+ */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else quoted = false;
+      } else field += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') {
+      row.push(field);
+      field = '';
+    } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else field += c;
+  }
+  if (field !== '' || row.length) {
+    row.push(field);
+    rows.push(row);
+  }
+  // Strip a UTF-8 BOM from the first header cell.
+  if (rows[0]?.[0]) rows[0][0] = rows[0][0].replace(/^\uFEFF/, '');
+  return rows;
+}
+
+/**
+ * Counts instead of rows for a sign-in pull: totals, failures and the top 10
+ * values per dimension. Accepts either a bare array or a `{ Results: [] }`
+ * envelope. Rows missing a field count under "(none)".
+ */
+export function summarizeSignIns(payload: unknown): Record<string, unknown> {
+  const rows: Record<string, unknown>[] = Array.isArray(payload)
+    ? (payload as Record<string, unknown>[])
+    : Array.isArray((payload as { Results?: unknown })?.Results)
+      ? ((payload as { Results: Record<string, unknown>[] }).Results)
+      : [];
+  const top = (pick: (r: Record<string, unknown>) => unknown) => {
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      const v = pick(r);
+      const k = v === undefined || v === null || v === '' ? '(none)' : String(v);
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10)
+      .map(([value, count]) => ({ value, count }));
+  };
+  const errorOf = (r: Record<string, unknown>) =>
+    (r.status as { errorCode?: unknown } | undefined)?.errorCode ?? r.errorCode;
+  // Sort by parsed time, not by string: ISO strings with different fractional
+  // precision (…:00Z vs …:00.500Z) do not sort chronologically as text.
+  const times = rows
+    .map((r) => String(r.createdDateTime ?? ''))
+    .filter((t) => t !== '' && !Number.isNaN(Date.parse(t)))
+    .sort((a, b) => Date.parse(a) - Date.parse(b));
+  return {
+    total: rows.length,
+    failures: rows.filter((r) => {
+      const e = errorOf(r);
+      return e !== undefined && e !== null && Number(e) !== 0;
+    }).length,
+    firstSeen: times[0] ?? null,
+    lastSeen: times[times.length - 1] ?? null,
+    byApp: top((r) => r.appDisplayName),
+    byResource: top((r) => r.resourceDisplayName),
+    byIp: top((r) => r.ipAddress),
+    byDevice: top((r) => (r.deviceDetail as { displayName?: unknown } | undefined)?.displayName),
+    byErrorCode: top(errorOf),
+    byUser: top((r) => r.userPrincipalName),
+    byHourUtc: top((r) => String(r.createdDateTime ?? '').slice(0, 13)),
+  };
 }
