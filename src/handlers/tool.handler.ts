@@ -404,6 +404,26 @@ export class CippToolHandler {
           break;
         }
 
+        case 'cipp_message_trace_detail': {
+          const { tenantFilter, messageTraceId, recipient } = args as {
+            tenantFilter: string;
+            messageTraceId: string;
+            recipient: string;
+          };
+          result = await this.cippService.messageTraceDetail(tenantFilter, messageTraceId, recipient);
+          break;
+        }
+
+        case 'cipp_list_mailbox_usage': {
+          const { tenantFilter, upn, nearLimitPercent } = args as {
+            tenantFilter: string;
+            upn?: string;
+            nearLimitPercent?: number;
+          };
+          result = await this.cippService.listMailboxUsage(tenantFilter, { upn, nearLimitPercent });
+          break;
+        }
+
         case 'cipp_set_out_of_office': {
           const { tenantFilter, upn, enabled, internalMessage, externalMessage } = args as {
             tenantFilter: string;
@@ -550,18 +570,20 @@ export class CippToolHandler {
         }
 
         case 'cipp_list_signin_logs': {
-          const { tenantFilter, days, failedLogonsOnly, failureThreshold, filter } = args as {
+          const { tenantFilter, days, failedLogonsOnly, failureThreshold, filter, summarize } = args as {
             tenantFilter: string;
             days?: number;
             failedLogonsOnly?: boolean;
             failureThreshold?: number;
             filter?: string;
+            summarize?: boolean;
           };
           const signInParams: Record<string, unknown> = {};
           if (days !== undefined) signInParams.days = days;
           if (failedLogonsOnly !== undefined) signInParams.failedLogonsOnly = failedLogonsOnly;
           if (failureThreshold !== undefined) signInParams.failureThreshold = failureThreshold;
           if (filter !== undefined) signInParams.filter = filter;
+          if (summarize !== undefined) signInParams.summarize = summarize;
           result = await this.cippService.listSignIns(tenantFilter, signInParams);
           break;
         }

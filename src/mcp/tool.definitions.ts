@@ -804,6 +804,74 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
     },
   },
   {
+    name: 'cipp_message_trace_detail',
+    description:
+      'Exchange Online delivery EVENTS for one traced message to one recipient ' +
+      '(Get-MessageTraceDetailV2): every Receive, Defer, Deliver and Fail with its ' +
+      'reason, e.g. "432 4.3.2 STOREDRV.Deliver; the recipient\'s mailbox is busy". ' +
+      'Use it whenever cipp_message_trace shows Pending, Failed or Quarantined: the ' +
+      'status alone is not a finding until the reason is read. Take messageTraceId ' +
+      'and recipient from a cipp_message_trace row. Metadata only, never bodies.',
+    annotations: {
+      title: 'Message trace detail (delivery events)',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tenantFilter: TENANT_FILTER_PROP,
+        messageTraceId: {
+          type: 'string',
+          description: 'The MessageTraceId (GUID) from a cipp_message_trace row.',
+        },
+        recipient: {
+          type: 'string',
+          description: 'The RecipientAddress from the same row. A message has one trace per recipient.',
+        },
+      },
+      required: ['tenantFilter', 'messageTraceId', 'recipient'],
+    },
+  },
+  {
+    name: 'cipp_list_mailbox_usage',
+    description:
+      'Mailbox size and quotas for a tenant, from the Microsoft 365 usage report ' +
+      '(reports/getMailboxUsageDetail, refreshed about daily). Per mailbox: storage ' +
+      'used, item count, the warning / prohibit-send / prohibit-send-and-receive ' +
+      'quotas, percent of the receive quota used, archive yes/no and last activity. ' +
+      'Use it to rule a full mailbox in or out when mail stops arriving or sending, ' +
+      'and to find mailboxes close to their limit. Pass upn for one mailbox. Read-only. ' +
+      'Note: the report can lag a day, and tenants that conceal user names in reports ' +
+      'show hashed names (turn that off under Org settings > Reports).',
+    annotations: {
+      title: 'Mailbox size and quotas',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tenantFilter: TENANT_FILTER_PROP,
+        upn: {
+          type: 'string',
+          description: 'Optional: return only this mailbox (user principal name, case-insensitive).',
+        },
+        nearLimitPercent: {
+          type: 'number',
+          description:
+            'Optional: return only mailboxes at or above this percent of their ' +
+            'prohibit-send-and-receive quota (e.g. 90).',
+        },
+      },
+      required: ['tenantFilter'],
+    },
+  },
+  {
     name: 'cipp_set_out_of_office',
     description:
       '⚠ HIGH-IMPACT. Configures the out-of-office / auto-reply for a mailbox, ' +
@@ -1173,6 +1241,14 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
             'Only meaningful with failedLogonsOnly: keep only users with at least ' +
             'this many failed logons (groups by userPrincipalName). Surfaces ' +
             'password-spray targets. Ignored without failedLogonsOnly.',
+        },
+        summarize: {
+          type: 'boolean',
+          description:
+            'When true, return counts instead of raw rows: totals, failures, and the ' +
+            'top values by app, resource, IP, device, error code and hour (UTC). Use ' +
+            'it for "is something hammering this account?" over a day or more, where ' +
+            'raw rows run to megabytes.',
         },
         filter: {
           type: 'string',
@@ -1730,6 +1806,8 @@ export const TOOL_CATEGORIES: Record<string, string[]> = {
     'cipp_list_mailboxes',
     'cipp_list_mailbox_permissions',
     'cipp_message_trace',
+    'cipp_message_trace_detail',
+    'cipp_list_mailbox_usage',
     'cipp_edit_mailbox_permissions',
     'cipp_convert_to_shared_mailbox',
     'cipp_list_mailbox_rules',
